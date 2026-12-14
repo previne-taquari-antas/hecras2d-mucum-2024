@@ -30,7 +30,9 @@ jobs:
           Vigiar-Janelas -Proc $p -Segundos 120 -Prefixo 'abrir' -Fechar
           reg query HKCU\Software\HEC /s 2>&1 | Out-File logs\registro_hec.txt
           Get-ChildItem "$env:APPDATA\HEC","$env:LOCALAPPDATA\HEC" -Recurse -ErrorAction SilentlyContinue | Select-Object FullName | Out-File logs\appdata_hec.txt
+          exit 0
       - name: Muncie p04 com -c, tratando janelas
+        if: always()
         shell: pwsh
         run: |
           . .\ferramentas\janelas.ps1

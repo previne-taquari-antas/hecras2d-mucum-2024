@@ -19,7 +19,7 @@ function Textos-Janela($el) {
   $out | Select-Object -First 60
 }
 
-$global:BOTOES = @('I Agree', 'Agree', 'Accept', 'I Accept', 'Yes', 'OK', 'Ok', 'Continue', 'Sim', 'Aceitar')
+$global:BOTOES = @('Next ...', 'Next', 'Finish', 'I Agree', 'Agree', 'Accept', 'I Accept', 'Yes', 'OK', 'Ok', 'Continue', 'Sim', 'Aceitar')
 
 function Vigiar-Janelas($Proc, [int]$Segundos, [string]$Prefixo, [switch]$Fechar) {
   $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -40,6 +40,14 @@ function Vigiar-Janelas($Proc, [int]$Segundos, [string]$Prefixo, [switch]$Fechar
         "[$Prefixo +${t}s] JANELA '$nome' ($pn $pid_)" | Tee-Object -Append logs\janelas.txt
         Textos-Janela $j | Tee-Object -Append logs\janelas.txt
         Foto-Tela ("logs\telas\{0}_{1:D3}.png" -f $Prefixo, $k)
+      }
+      # termos de uso (TCU): marca "I agree to the above..." e depois clica "Next"
+      $cr = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::RadioButton)
+      foreach ($r in $j.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cr)) {
+        if ($r.Current.Name -like 'I agree*') {
+          try { $r.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                "[$Prefixo] MARQUEI '$($r.Current.Name)' em '$nome'" | Tee-Object -Append logs\janelas.txt; Start-Sleep 1 } catch { "radio falhou: $_" | Tee-Object -Append logs\janelas.txt }
+        }
       }
       # diálogos (janela não principal): tenta clicar em aceite/ok
       $cb = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
