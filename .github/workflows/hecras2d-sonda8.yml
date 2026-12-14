@@ -34,7 +34,7 @@ jobs:
           rm entrada.tar.enc
           find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
           
-      - name: Testar variantes w1..w7
+      - name: Testar variantes x1..x5
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -43,10 +43,10 @@ jobs:
           $rp = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\RasProcess.exe'
           $tif = (Get-ChildItem C:\entrada -Recurse -Filter 'terreno_mucum_1m.tif' | Select-Object -First 1).FullName
           New-Item -ItemType Directory -Force C:\T\Terrain | Out-Null
-          & $rp CreateTerrain units=Meters stitch=true prj="$PWD\modelo\variantes2\w1_sem_bc\Mucum.proj.prj" out="C:\T\Terrain\Terreno.hdf" "$tif" 2>&1 | Select-Object -Last 1
-          foreach ($v in (Get-ChildItem modelo\variantes2 -Directory | Sort-Object Name).Name) {
+          & $rp CreateTerrain units=Meters stitch=true prj="$PWD\modelo\variantes3\x1_grade_buf05\Mucum.proj.prj" out="C:\T\Terrain\Terreno.hdf" "$tif" 2>&1 | Select-Object -Last 1
+          foreach ($v in (Get-ChildItem modelo\variantes3 -Directory | Sort-Object Name).Name) {
             $d = "C:\$v"; New-Item -ItemType Directory -Force $d | Out-Null
-            Copy-Item C:\T\Terrain $d\ -Recurse; Copy-Item "modelo\variantes2\$v\*" $d\
+            Copy-Item C:\T\Terrain $d\ -Recurse; Copy-Item "modelo\variantes3\$v\*" $d\
             $t0 = Get-Date
             $p = Start-Process $ras -ArgumentList "-c `"$d\Mucum.prj`" `"$d\Mucum.p01`"" -PassThru
             Vigiar-Janelas -Proc $p -Segundos 240 -Prefixo $v
