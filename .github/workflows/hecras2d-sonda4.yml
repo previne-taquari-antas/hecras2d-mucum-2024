@@ -1,0 +1,75 @@
+name: HEC-RAS 2D sonda 4 (RasUnsteady direto)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda4.yml"]
+  workflow_dispatch:
+jobs:
+  sonda4:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2 e exemplos
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
+          Expand-Archive ex.zip ex -Force
+          $m = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'Muncie' | Select-Object -First 1
+          Copy-Item $m.FullName C:\m -Recurse
+          New-Item -ItemType Directory -Force logs\telas | Out-Null
+          pip install h5py numpy | Out-Null
+      - name: Ras.exe -c (aceita termos, prepara geometria)
+        shell: pwsh
+        run: |
+          . .\ferramentas\janelas.ps1
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $p = Start-Process $ras -ArgumentList '-c "C:\m\Muncie.prj" "C:\m\Muncie.p04"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 900 -Prefixo 'calc'
+          Get-ChildItem C:\m -File | Sort-Object LastWriteTime | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object logs\depois_ras.txt
+          exit 0
+      - name: RasUnsteady direto no p04
+        if: always()
+        shell: pwsh
+        run: |
+          cd C:\m
+          $u = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\x64\RasUnsteady.exe'
+          if (-not (Test-Path Muncie.p04.tmp.hdf)) { Copy-Item Muncie.p04.hdf Muncie.p04.tmp.hdf }
+          $t0 = Get-Date
+          & $u Muncie.p04.tmp.hdf x04 2>&1 | Select-Object -Last 80 | Tee-Object $env:GITHUB_WORKSPACE\logs\rasunsteady.txt
+          "exit=$LASTEXITCODE segundos=$([int]((Get-Date)-$t0).TotalSeconds)" | Tee-Object -Append $env:GITHUB_WORKSPACE\logs\rasunsteady.txt
+          Get-ChildItem C:\m -File | Sort-Object LastWriteTime | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object $env:GITHUB_WORKSPACE\logs\depois_unsteady.txt
+          exit 0
+      - name: Ler resultados do HDF
+        if: always()
+        shell: pwsh
+        run: |
+          @'
+          import h5py, sys, glob
+          for f in sorted(glob.glob(r"C:\m\Muncie.p04*.hdf")):
+              print("=====", f)
+              with h5py.File(f, "r") as h:
+                  def v(n, o):
+                      if isinstance(o, h5py.Dataset) and ("Results" in n or "Summary" in n):
+                          print(n, o.shape, o.dtype)
+                  h.visititems(v)
+                  for k in ["Results/Summary/Compute Messages (text)", "Results/Unsteady/Summary/Compute Messages (text)"]:
+                      if k in h: print(h[k][()][:3000])
+                  for n in ["Results/Unsteady/Output/Output Blocks/Base Output/Unsteady Time Series/2D Flow Areas"]:
+                      if n in h:
+                          for a in h[n]:
+                              g = h[n][a]
+                              if "Water Surface" in g:
+                                  w = g["Water Surface"][()]
+                                  print(a, "WSE shape", w.shape, "min", w.min(), "max", w.max())
+          '@ | Out-File -Encoding utf8 ler.py
+          python ler.py 2>&1 | Tee-Object logs\hdf_resultados.txt
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda4-logs
+          path: logs
