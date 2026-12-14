@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        caso: [cal_c04_p10, cal_c04_p13, cal_c04_p16, cal_c05_p13]
+        caso: [lc_c035_p12, lc_c035_p15, lc_c035_p20, lc_c045_p15]
     timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
@@ -62,6 +62,23 @@ jobs:
           Get-ChildItem C:\r -File | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object logs\depois.txt
           Get-ChildItem C:\r -File | Where-Object { $_.Extension -in '.txt','.log','.bco01','.computeMsgs' -or $_.Name -like '*computeMsgs*' -or $_.Name -like '*.bco*' } | Copy-Item -Destination logs\
           exit 0
+      - name: Conferir uso do solo na geometria
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          @'
+          import h5py, glob
+          for f in glob.glob(r"C:\r\Mucum.g01.hdf"):
+              with h5py.File(f, "r") as h:
+                  print("atributos Geometry:", {k: (v.decode() if isinstance(v, bytes) else v) for k, v in h["Geometry"].attrs.items() if "and" in k or "Terrain" in k})
+                  k = "Geometry/Land Cover (Manning's n)"
+                  if k in h:
+                      for n in h[k]: print(n, h[k][n][()] if h[k][n].size < 50 else h[k][n].shape)
+                  else: print("SEM", k)
+                  ks = []; h.visit(lambda n: ks.append(n) if "ann" in n else None); print(ks[:40])
+          '@ | Out-File -Encoding utf8 lc.py
+          python lc.py 2>&1 | Tee-Object logs\uso_solo.txt
       - name: Extrair resultados (cifrados) e mensagens
         if: always()
         shell: pwsh
