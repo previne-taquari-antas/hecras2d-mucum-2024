@@ -21,7 +21,34 @@ jobs:
           $m = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'Muncie' | Select-Object -First 1
           Copy-Item $m.FullName C:\m -Recurse
           New-Item -ItemType Directory -Force logs\telas | Out-Null
-          pip install h5py numpy | Out-Null
+          pip install h5py numpy pefile | Out-Null
+      - name: Quais DLLs faltam (antes do VC++)
+        shell: pwsh
+        run: |
+          @'
+          import pefile, os, sys, glob
+          d = r"C:\Program Files (x86)\HEC\HEC-RAS\7.0.2"
+          busca = [d, d + r"\x64", r"C:\Windows\System32", r"C:\Windows\SysWOW64"] + os.environ["PATH"].split(";")
+          for exe in [d + r"\x64\RasUnsteady.exe", d + r"\x64\RasGeomPreprocess.exe"]:
+              print("==", exe)
+              pe = pefile.PE(exe)
+              for e in pe.DIRECTORY_ENTRY_IMPORT:
+                  n = e.dll.decode()
+                  ach = [b for b in busca if b and os.path.exists(os.path.join(b, n))]
+                  print("  ", n, "OK" if ach else "FALTA", ach[:1])
+          '@ | Out-File -Encoding utf8 dll.py
+          python dll.py 2>&1 | Tee-Object logs\dlls_antes.txt
+          exit 0
+      - name: Instalar Visual C++ 2015-2022 (Microsoft)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile vc64.exe
+          Invoke-WebRequest 'https://aka.ms/vs/17/release/vc_redist.x86.exe' -OutFile vc86.exe
+          (Get-AuthenticodeSignature vc64.exe).SignerCertificate.Subject | Tee-Object logs\vc_assinatura.txt
+          Start-Process .\vc64.exe -ArgumentList '/install /quiet /norestart' -Wait
+          Start-Process .\vc86.exe -ArgumentList '/install /quiet /norestart' -Wait
+          python dll.py 2>&1 | Tee-Object logs\dlls_depois.txt
+          exit 0
       - name: Ras.exe -c (aceita termos, prepara geometria)
         shell: pwsh
         run: |
