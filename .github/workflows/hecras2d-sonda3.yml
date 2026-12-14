@@ -1,0 +1,48 @@
+name: HEC-RAS 2D sonda 3 (janelas do Ras.exe)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda3.yml", "ferramentas/janelas.ps1"]
+  workflow_dispatch:
+jobs:
+  sonda3:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2 e exemplos
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
+          Expand-Archive ex.zip ex -Force
+          $m = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'Muncie' | Select-Object -First 1
+          Copy-Item $m.FullName C:\m -Recurse
+          New-Item -ItemType Directory -Force logs\telas | Out-Null
+      - name: Abrir Ras.exe sozinho e tratar janelas
+        shell: pwsh
+        run: |
+          . .\ferramentas\janelas.ps1
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $p = Start-Process $ras -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 120 -Prefixo 'abrir' -Fechar
+          reg query HKCU\Software\HEC /s 2>&1 | Out-File logs\registro_hec.txt
+          Get-ChildItem "$env:APPDATA\HEC","$env:LOCALAPPDATA\HEC" -Recurse -ErrorAction SilentlyContinue | Select-Object FullName | Out-File logs\appdata_hec.txt
+      - name: Muncie p04 com -c, tratando janelas
+        shell: pwsh
+        run: |
+          . .\ferramentas\janelas.ps1
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $t0 = Get-Date
+          $p = Start-Process $ras -ArgumentList '-c "C:\m\Muncie.prj" "C:\m\Muncie.p04"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 1500 -Prefixo 'calc'
+          "exit=$($p.ExitCode) segundos=$([int]((Get-Date)-$t0).TotalSeconds)"
+          Get-ChildItem C:\m -File | Sort-Object LastWriteTime | Select-Object Name, Length, LastWriteTime | Format-Table | Out-String -Width 200 | Tee-Object logs\depois.txt
+          Get-ChildItem C:\m -Filter '*computeMsgs*' | Copy-Item -Destination logs -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda3-logs
+          path: logs
