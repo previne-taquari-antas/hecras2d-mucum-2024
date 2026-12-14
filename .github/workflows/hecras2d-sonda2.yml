@@ -1,0 +1,86 @@
+name: HEC-RAS 2D sonda 2 (Muncie sem interface)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda2.yml"]
+  workflow_dispatch:
+jobs:
+  sonda2:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Instalar HEC-RAS 7.0.2
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          New-Item -ItemType Directory -Force logs | Out-Null
+      - name: Exemplos
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
+          Expand-Archive ex.zip ex -Force
+          $m = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'Muncie' | Select-Object -First 1
+          "MUNCIE=$($m.FullName)" | Out-File -Append $env:GITHUB_ENV
+          Get-ChildItem $m.FullName -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300 | Tee-Object logs\muncie_arquivos.txt
+          New-Item -ItemType Directory -Force logs\muncie_txt | Out-Null
+          Get-ChildItem $m.FullName -Recurse -File | Where-Object { $_.Extension -notmatch 'hdf|tif|dss|vrt|ovr|bin' -and $_.Length -lt 3MB } | ForEach-Object { Copy-Item $_.FullName ("logs\muncie_txt\" + ($_.FullName.Substring($m.FullName.Length+1) -replace '[\\/ ]','__')) }
+          $b = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'BaldEagleCrkMulti2D' | Select-Object -First 1
+          New-Item -ItemType Directory -Force logs\bald_txt | Out-Null
+          Get-ChildItem $b.FullName -File | Where-Object { $_.Extension -match '^\.(prj|rasmap|g0\d|u0\d|p0\d|b0\d)$' } | Copy-Item -Destination logs\bald_txt
+      - name: Estrutura HDF (h5py)
+        shell: pwsh
+        run: |
+          python -m pip install -q h5py numpy
+          $py = @'
+          import h5py, sys, glob, os
+          out = open(sys.argv[2], 'w')
+          for f in sorted(glob.glob(os.path.join(sys.argv[1], '**', '*.hdf'), recursive=True)):
+              out.write(f'##### {f} {os.path.getsize(f)}\n')
+              try:
+                  with h5py.File(f, 'r') as h:
+                      for k, v in h.attrs.items(): out.write(f'@/ {k} = {v!r}\n'[:400])
+                      def vis(n, o):
+                          if isinstance(o, h5py.Dataset): out.write(f'D {n} {o.shape} {o.dtype}\n')
+                          else: out.write(f'G {n}\n')
+                          for k, v in o.attrs.items(): out.write(f'   @ {k} = {v!r}\n'[:400])
+                      h.visititems(vis)
+              except Exception as e: out.write(f'ERRO {e}\n')
+          '@
+          $py | Out-File -Encoding utf8 h5tree.py
+          python h5tree.py $env:MUNCIE logs\muncie_hdf_estrutura.txt
+      - name: Comandos do RasProcess (reflexão)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $dir = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2'
+          $o = foreach ($dll in Get-ChildItem $dir -Filter *.dll) {
+            try { $a = [Reflection.Assembly]::LoadFrom($dll.FullName); $a.GetTypes() | Where-Object { $_.Name -match 'Command|Process|Mesh|Preprocess' -and $_.IsPublic } | ForEach-Object { "$($dll.Name) :: $($_.FullName)" } } catch { "ERRO $($dll.Name): $($_.Exception.Message.Substring(0,[math]::Min(120,$_.Exception.Message.Length)))" } }
+          $o | Out-File logs\tipos_comandos.txt
+          try { $a = [Reflection.Assembly]::LoadFrom("$dir\RasProcess.exe"); $a.GetTypes() | ForEach-Object { $_.FullName; $_.GetMethods() | Where-Object DeclaringType -eq $_ | ForEach-Object { "   " + $_.Name } } | Out-File logs\rasprocess_tipos.txt } catch { $_ | Out-File logs\rasprocess_tipos.txt }
+      - name: Muncie sem interface (apagar pré-processamento e rodar)
+        shell: pwsh
+        run: |
+          $w = 'C:\m'; Copy-Item $env:MUNCIE $w -Recurse
+          $prj = Get-ChildItem $w -Filter *.prj | Where-Object { (Get-Content $_.FullName -TotalCount 1) -match 'Proj Title' } | Select-Object -First 1
+          "PRJ=$($prj.Name)"; Get-Content $prj.FullName | Tee-Object logs\muncie_prj_lido.txt
+          $plans = Select-String -Path $prj.FullName -Pattern '^Plan File=(.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
+          $plan2d = $null
+          foreach ($pl in $plans) { $t = Get-Content "$w\$($prj.BaseName).$pl" -Raw; if ($t -match 'Geom File=(g\d+)') { $g = $Matches[1]; $gt = Get-Content "$w\$($prj.BaseName).$g" -Raw; if ($gt -match 'Is2D=-1|2D Flow Area|Storage Area Is2D') { $plan2d = $pl; $geo = $g } } }
+          "plano 2D=$plan2d geo=$geo"
+          Remove-Item "$w\$($prj.BaseName).$geo.hdf","$w\$($prj.BaseName).$plan2d.hdf" -ErrorAction SilentlyContinue
+          Get-ChildItem $w | Select-Object Name, Length | Format-Table | Out-String | Tee-Object logs\antes.txt
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $t0 = Get-Date
+          $p = Start-Process $ras -ArgumentList "-c `"$($prj.FullName)`" `"$w\$($prj.BaseName).$plan2d`"" -PassThru
+          if (-not $p.WaitForExit(1800000)) { 'TIMEOUT'; Stop-Process $p -Force }
+          "exit=$($p.ExitCode) segundos=$(((Get-Date)-$t0).TotalSeconds)"
+          Get-ChildItem $w | Select-Object Name, Length, LastWriteTime | Format-Table | Out-String -Width 200 | Tee-Object logs\depois.txt
+          Get-ChildItem $w -Filter *.computeMsgs.txt | Get-Content | Out-File logs\compute_msgs.txt
+          Get-ChildItem $w -Filter "*.p*.computeMsgs*" | Copy-Item -Destination logs -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda2-logs
+          path: logs
