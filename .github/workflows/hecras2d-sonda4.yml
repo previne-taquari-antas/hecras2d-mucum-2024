@@ -26,16 +26,27 @@ jobs:
         shell: pwsh
         run: |
           @'
-          import pefile, os, sys, glob
+          import pefile, os
           d = r"C:\Program Files (x86)\HEC\HEC-RAS\7.0.2"
-          busca = [d, d + r"\x64", r"C:\Windows\System32", r"C:\Windows\SysWOW64"] + os.environ["PATH"].split(";")
-          for exe in [d + r"\x64\RasUnsteady.exe", d + r"\x64\RasGeomPreprocess.exe"]:
-              print("==", exe)
-              pe = pefile.PE(exe)
-              for e in pe.DIRECTORY_ENTRY_IMPORT:
+          busca = [d + r"\x64", r"C:\Windows\System32"] + os.environ["PATH"].split(";")
+          vistos = {}
+          def acha(n):
+              for b in busca:
+                  if b and os.path.exists(os.path.join(b, n)): return os.path.join(b, n)
+          def anda(f, nivel):
+              try: pe = pefile.PE(f, fast_load=True); pe.parse_data_directories(directories=[1, 13])
+              except Exception as e: print("  " * nivel, "erro lendo", f, e); return
+              if pe.FILE_HEADER.Machine != 0x8664: print("  " * nivel, "NAO E x64:", f)
+              ents = list(getattr(pe, "DIRECTORY_ENTRY_IMPORT", [])) + list(getattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT", []))
+              for e in ents:
                   n = e.dll.decode()
-                  ach = [b for b in busca if b and os.path.exists(os.path.join(b, n))]
-                  print("  ", n, "OK" if ach else "FALTA", ach[:1])
+                  if n.lower().startswith(("api-ms-", "ext-ms-")) or n.lower() in vistos: continue
+                  c = acha(n); vistos[n.lower()] = c
+                  print("  " * nivel, n, "OK" if c else "FALTA")
+                  if c and "System32" not in c: anda(c, nivel + 1)
+          for exe in ["RasUnsteady.exe", "RasGeomPreprocess.exe"]:
+              print("==", exe); anda(os.path.join(d, "x64", exe), 1)
+          print("FALTANDO:", [k for k, v in vistos.items() if not v])
           '@ | Out-File -Encoding utf8 dll.py
           python dll.py 2>&1 | Tee-Object logs\dlls_antes.txt
           exit 0
