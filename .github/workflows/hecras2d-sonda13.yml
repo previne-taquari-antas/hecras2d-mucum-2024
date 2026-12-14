@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        caso: [lc_teste_b]
+        caso: [lc_teste_b, lc_teste_d]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
