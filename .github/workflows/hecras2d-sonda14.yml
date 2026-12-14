@@ -1,0 +1,69 @@
+name: HEC-RAS 2D sonda 14 (formato do LandCover do Bald Eagle)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda14.yml"]
+  workflow_dispatch:
+jobs:
+  baldeagle:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2, VC++ e exemplos
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
+          foreach ($f in 'vc2008.exe','vc2010.exe') { if ((Get-AuthenticodeSignature $f).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
+          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
+          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
+          Expand-Archive ex.zip ex -Force
+          $b = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'BaldEagleCrkMulti2D' | Select-Object -First 1
+          Copy-Item $b.FullName C:\b -Recurse
+          pip install h5py numpy rasterio | Out-Null
+      - name: Estrutura do LandCover do Bald Eagle e do Muçum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Get-ChildItem 'C:\b\Land Classification' -Recurse | Format-Table FullName, Length | Out-String -Width 300 | Tee-Object logs\arquivos.txt
+          Get-Content C:\b\BaldEagleDamBrk.rasmap | Select-String -Pattern 'Land' -Context 0,2 | Out-String -Width 300 | Tee-Object logs\rasmap.txt
+          Select-String -Path C:\b\BaldEagleDamBrk.g06 -Pattern 'LCMann' -Context 0,12 | Out-String -Width 300 | Tee-Object logs\g06_lcmann.txt
+          @'
+          import h5py, sys, glob, numpy as np
+          def dump(f):
+              print("#####", f)
+              with h5py.File(f, "r") as h:
+                  def at(o, n):
+                      for k in o.attrs:
+                          a = o.attrs.get_id(k); t = a.get_type()
+                          print("   A", n or "/", repr(k), t.get_class(), t.get_size(), repr(o.attrs[k])[:200])
+                  at(h, "")
+                  def v(n, o):
+                      if isinstance(o, h5py.Dataset):
+                          print(" D", n, o.shape, o.dtype, o.chunks, o.compression)
+                          try: print("     ", repr(o[()] if o.size < 60 else o[()].ravel()[:20])[:600])
+                          except Exception as e: print("    erro", e)
+                      else: print(" G", n)
+                      at(o, n)
+                  h.visititems(v)
+          for f in glob.glob(r"C:\b\Land Classification\*.hdf") + sys.argv[1:]: dump(f)
+          import rasterio
+          for f in glob.glob(r"C:\b\Land Classification\*.tif") + [x.replace(".hdf",".tif") for x in sys.argv[1:]]:
+              try:
+                  with rasterio.open(f) as r:
+                      a = r.read(1); u, c = np.unique(a, return_counts=True)
+                      print("TIF", f, r.dtypes, r.nodata, r.crs.to_wkt()[:120] if r.crs else None, r.res, r.bounds, r.tags(), r.tags(1), dict(zip(u[:12].tolist(), c[:12].tolist())), r.profile.get("compress"), r.profile.get("tiled"))
+              except Exception as e: print("TIF erro", f, e)
+          '@ | Out-File -Encoding utf8 d.py
+          python d.py modelo\lc_teste_b\LandCover.hdf 2>&1 | Tee-Object logs\estrutura.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda14-logs
+          path: logs
