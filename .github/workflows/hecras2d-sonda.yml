@@ -7,7 +7,7 @@ on:
 jobs:
   sonda:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - name: Baixar e conferir HEC-RAS 7.0.2
         shell: pwsh
@@ -17,13 +17,25 @@ jobs:
           $h = (Get-FileHash setup.exe -Algorithm SHA256).Hash.ToLower()
           "sha256=$h"
           if ($h -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash diferente' }
-      - name: Instalar silencioso
+      - name: Instalar silencioso (InstallShield /s /v"/qn")
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force logs | Out-Null
-          $p = Start-Process .\setup.exe -ArgumentList '/quiet /norestart /log logs\install.log' -PassThru -Wait
+          $log = "$PWD\logs\msi.log"
+          $p = Start-Process .\setup.exe -ArgumentList "/s /v`"/qn /norestart /l*v \`"$log\`"`"" -PassThru
+          if (-not $p.WaitForExit(1200000)) { 'TIMEOUT'; Get-Process | Sort-Object StartTime -ErrorAction SilentlyContinue | Select-Object -Last 15 Name,Id | Format-Table | Out-String; Stop-Process $p -Force }
           "exit=$($p.ExitCode)"
           Get-ChildItem 'C:\Program Files\HEC','C:\Program Files (x86)\HEC' -Recurse -Depth 2 -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+      - name: Projetos de exemplo do HEC
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          foreach ($n in 'Example_Projects_7_0_2.zip','Example_Projects_7_0.zip','Example_Projects_6_6.zip') {
+            try { Invoke-WebRequest "https://www.hec.usace.army.mil/software/hec-ras/downloads/$n" -OutFile ex.zip -ErrorAction Stop; "baixou $n"; break } catch { "falhou $n" } }
+          if (Test-Path ex.zip) { Expand-Archive ex.zip ex -Force
+            Get-ChildItem ex -Recurse -Include *.prj,*.g0?,*.u0?,*.p0?,*.rasmap | Select-Object -ExpandProperty FullName | Out-File logs\exemplos_lista.txt
+            New-Item -ItemType Directory -Force logs\ex2d | Out-Null
+            Get-ChildItem ex -Recurse -Include *.g0?,*.u0?,*.p0?,*.rasmap,*.prj | Where-Object { $_.FullName -match '2D' } | Select-Object -First 60 | ForEach-Object { Copy-Item $_.FullName ("logs\ex2d\" + ($_.FullName.Substring((Resolve-Path ex).Path.Length+1) -replace '[\\/ ]','__')) } }
       - name: Inventário dos executáveis
         shell: pwsh
         run: |
