@@ -25,6 +25,7 @@ jobs:
       - name: Ras.exe -c (aceita termos, prepara geometria)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           . .\ferramentas\janelas.ps1
           $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
           $p = Start-Process $ras -ArgumentList '-c "C:\m\Muncie.prj" "C:\m\Muncie.p04"' -PassThru
@@ -35,6 +36,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           cd C:\m
           $u = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\x64\RasUnsteady.exe'
           if (-not (Test-Path Muncie.p04.tmp.hdf)) { Copy-Item Muncie.p04.hdf Muncie.p04.tmp.hdf }
@@ -67,6 +69,19 @@ jobs:
                                   print(a, "WSE shape", w.shape, "min", w.min(), "max", w.max())
           '@ | Out-File -Encoding utf8 ler.py
           python ler.py 2>&1 | Tee-Object logs\hdf_resultados.txt
+          @'
+          import h5py, glob
+          for f in glob.glob(r"ex/**/LandCover/*.hdf", recursive=True)[:2] + glob.glob(r"C:\m\LandCover\*.hdf")[:2]:
+              print("=====", f)
+              with h5py.File(f, "r") as h:
+                  print("attrs raiz", dict(h.attrs))
+                  def v(n, o):
+                      print(n, getattr(o, "shape", ""), getattr(o, "dtype", ""), dict(o.attrs))
+                      if isinstance(o, h5py.Dataset) and o.size < 60: print("   ", o[()])
+                  h.visititems(v)
+          '@ | Out-File -Encoding utf8 lc.py
+          python lc.py 2>&1 | Tee-Object logs\landcover_estrutura.txt
+          Get-ChildItem C:\m\LandCover, C:\m\Terrain -ErrorAction SilentlyContinue | Format-Table Name, Length | Out-String | Tee-Object -Append logs\landcover_estrutura.txt
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()

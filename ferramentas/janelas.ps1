@@ -1,5 +1,6 @@
 # Vigia as janelas de um processo (e diálogos do sistema), registra textos, tira fotos da tela e
 # clica em botões de aceite/confirmação. Uso: . .\janelas.ps1; Vigiar-Janelas -Proc $p -Segundos 120 -Prefixo x [-Fechar]
+$ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 
 function Foto-Tela([string]$arq) {
@@ -30,7 +31,8 @@ function Vigiar-Janelas($Proc, [int]$Segundos, [string]$Prefixo, [switch]$Fechar
     Start-Sleep -Seconds 5; $k++
     $jan = $root.FindAll($tw, [System.Windows.Automation.Condition]::TrueCondition)
     foreach ($j in $jan) {
-      $pid_ = $j.Current.ProcessId; $nome = $j.Current.Name
+      try { $pid_ = $j.Current.ProcessId; $nome = $j.Current.Name } catch { continue }
+      if ($null -eq $pid_) { continue }
       $pn = (Get-Process -Id $pid_ -ErrorAction SilentlyContinue).ProcessName
       if ($pn -notmatch 'Ras|HEC|Rasmapper|RasProcess|dotnet|WerFault|msiexec') { continue }
       $chave = "$pid_|$nome"
