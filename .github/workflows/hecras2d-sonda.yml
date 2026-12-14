@@ -1,7 +1,7 @@
 name: HEC-RAS 2D sonda (instalação no Windows)
 on:
   push:
-    branches: [hecras2d-mucum-2024]
+    branches: [main]
     paths: [".github/workflows/hecras2d-sonda.yml"]
   workflow_dispatch:
 jobs:
