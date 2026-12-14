@@ -34,7 +34,7 @@ jobs:
           rm entrada.tar.enc
           find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
           
-      - name: Testar variantes y1..y5
+      - name: Testar variantes z1..z3
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -43,18 +43,19 @@ jobs:
           $rp = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\RasProcess.exe'
           $tif = (Get-ChildItem C:\entrada -Recurse -Filter 'terreno_mucum_1m.tif' | Select-Object -First 1).FullName
           New-Item -ItemType Directory -Force C:\T\Terrain | Out-Null
-          & $rp CreateTerrain units=Meters stitch=true prj="$PWD\modelo\variantes4\y1_camada\Mucum.proj.prj" out="C:\T\Terrain\Terreno.hdf" "$tif" 2>&1 | Select-Object -Last 1
-          foreach ($v in (Get-ChildItem modelo\variantes4 -Directory | Sort-Object Name).Name) {
+          & $rp CreateTerrain units=Meters stitch=true prj="$PWD\modelo\variantes5\z1_bc_perim\Mucum.proj.prj" out="C:\T\Terrain\Terreno.hdf" "$tif" 2>&1 | Select-Object -Last 1
+          foreach ($v in (Get-ChildItem modelo\variantes5 -Directory | Sort-Object Name).Name) {
             $d = "C:\$v"; New-Item -ItemType Directory -Force $d | Out-Null
-            Copy-Item C:\T\Terrain $d\ -Recurse; Copy-Item "modelo\variantes4\$v\*" $d\
+            Copy-Item C:\T\Terrain $d\ -Recurse; Copy-Item "modelo\variantes5\$v\*" $d\
             $t0 = Get-Date
             $p = Start-Process $ras -ArgumentList "-c `"$d\Mucum.prj`" `"$d\Mucum.p01`"" -PassThru
-            Vigiar-Janelas -Proc $p -Segundos 240 -Prefixo $v
+            Vigiar-Janelas -Proc $p -Segundos 480 -Prefixo $v
             $vivo = -not $p.HasExited
             if ($vivo) { Stop-Process -Id $p.Id -Force; Get-Process Ras*, PipeServer -ErrorAction SilentlyContinue | Stop-Process -Force }
             "===== $v segundos=$([int]((Get-Date)-$t0).TotalSeconds) vivo=$vivo" | Tee-Object -Append logs\variantes.txt
             Get-ChildItem $d -File | Format-Table Name, Length | Out-String -Width 200 | Tee-Object -Append logs\variantes.txt
             Get-ChildItem $d -File -Filter '*.txt' | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -TotalCount 30 } | Tee-Object -Append logs\variantes.txt
+            python -c "import h5py,glob,sys;[print(f, h5py.File(f,'r')['Results/Summary/Compute Messages (text)'][()][0].decode(errors='replace')[-3000:]) for f in glob.glob(sys.argv[1]+'/Mucum.p01*.hdf') if 'Results/Summary/Compute Messages (text)' in h5py.File(f,'r')]" $d 2>&1 | Tee-Object -Append logs\variantes.txt
           }
           exit 0
       - uses: actions/upload-artifact@v4
