@@ -1,0 +1,83 @@
+name: HEC-RAS 2D sonda 9 (por que o cálculo do Muçum para)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda9.yml"]
+  workflow_dispatch:
+jobs:
+  sonda9:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2 e Visual C++ 2008/2010 (Microsoft)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs\telas | Out-Null
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
+          foreach ($f in 'vc2008.exe','vc2010.exe') { if ((Get-AuthenticodeSignature $f).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
+          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
+          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
+          pip install h5py numpy | Out-Null
+      - name: Baixar e abrir entradas (cifradas)
+        shell: bash
+        env:
+          CHAVE: ${{ secrets.ENTRADA_CHAVE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download entrada-v1 -R "$GITHUB_REPOSITORY" -p entrada.tar.enc
+          mkdir -p /c/entrada && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in entrada.tar.enc -pass env:CHAVE | tar x -C /c/entrada
+          rm entrada.tar.enc
+          find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
+          
+      - name: Ras -c na y1 e depois RasUnsteady direto
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          . .\ferramentas\janelas.ps1
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $rp = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\RasProcess.exe'
+          $tif = (Get-ChildItem C:\entrada -Recurse -Filter 'terreno_mucum_1m.tif' | Select-Object -First 1).FullName
+          $d = 'C:\y1'; New-Item -ItemType Directory -Force "$d\Terrain" | Out-Null
+          Copy-Item modelo\variantes4\y1_camada\* $d\
+          & $rp CreateTerrain units=Meters stitch=true prj="$d\Mucum.proj.prj" out="$d\Terrain\Terreno.hdf" "$tif" 2>&1 | Select-Object -Last 1
+          $p = Start-Process $ras -ArgumentList "-c `"$d\Mucum.prj`" `"$d\Mucum.p01`"" -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 300 -Prefixo 'y1'
+          Get-ChildItem $d -File | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object logs\y1_depois.txt
+          @'
+          import h5py, glob
+          for f in sorted(glob.glob(r"C:\y1\Mucum.p01*.hdf")):
+              print("#####", f)
+              with h5py.File(f, "r") as h:
+                  def ver(n, o):
+                      if isinstance(o, h5py.Dataset):
+                          if o.dtype.kind in "SO" and o.size < 5000:
+                              try:
+                                  v = o[()]; v = v.ravel() if hasattr(v, "ravel") else [v]
+                                  txt = "\n".join(x.decode(errors="replace") if isinstance(x, bytes) else str(x) for x in v)
+                                  if txt.strip(): print("D", n, "\n", txt[:4000])
+                              except Exception as e: print("erro", n, e)
+                      for k, a in o.attrs.items():
+                          if any(s in k for s in ("Message", "Error", "Status", "Time", "Complete")):
+                              print("A", n, k, a)
+                  h.visititems(ver)
+          '@ | Out-File -Encoding utf8 msgs.py
+          python msgs.py 2>&1 | Tee-Object logs\y1_mensagens_hdf.txt
+          if (Test-Path "$d\Mucum.p01.tmp.hdf") {
+            Copy-Item "$d\Mucum.p01.tmp.hdf" "$d\copia.p01.tmp.hdf"
+            $u = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\x64\RasUnsteady.exe'
+            $q = Start-Process $u -ArgumentList 'copia.p01.tmp.hdf x01' -WorkingDirectory $d -RedirectStandardOutput logs\rasunsteady_out.txt -RedirectStandardError logs\rasunsteady_err.txt -PassThru -NoNewWindow
+            if (-not $q.WaitForExit(900000)) { Stop-Process -Id $q.Id -Force; 'parado apos 15 min' | Tee-Object -Append logs\rasunsteady_out.txt }
+            "exit=$($q.ExitCode)" | Tee-Object -Append logs\rasunsteady_out.txt
+          }
+          Get-ChildItem $d -File | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object logs\y1_depois2.txt
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda9-logs
+          path: logs
