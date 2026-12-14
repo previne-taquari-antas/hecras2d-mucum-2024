@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        caso: [lc2_c030_p10, lc2_c030_p13, lc2_c030_p16, lc2_c040_p10, lc2_c040_p13, lc2_c040_p16]
+        caso: [lc2_c060_p12, lc2_c060_p16, lc2_c070_p12, lc2_c070_p16, lc2_c080_p12, lc2_c080_p16]
     timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
