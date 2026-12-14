@@ -1,0 +1,44 @@
+name: HEC-RAS 2D sonda (instalação no Windows)
+on:
+  push:
+    branches: [hecras2d-mucum-2024]
+    paths: [".github/workflows/hecras2d-sonda.yml"]
+  workflow_dispatch:
+jobs:
+  sonda:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Baixar e conferir HEC-RAS 7.0.2
+        shell: pwsh
+        run: |
+          $u = 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe'
+          Invoke-WebRequest $u -OutFile setup.exe
+          $h = (Get-FileHash setup.exe -Algorithm SHA256).Hash.ToLower()
+          "sha256=$h"
+          if ($h -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash diferente' }
+      - name: Instalar silencioso
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          $p = Start-Process .\setup.exe -ArgumentList '/quiet /norestart /log logs\install.log' -PassThru -Wait
+          "exit=$($p.ExitCode)"
+          Get-ChildItem 'C:\Program Files\HEC','C:\Program Files (x86)\HEC' -Recurse -Depth 2 -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+      - name: Inventário dos executáveis
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem 'C:\Program Files*\HEC' -Recurse -Include *.exe -ErrorAction SilentlyContinue
+          $exe | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300 | Tee-Object logs\exes.txt
+          $rp = $exe | Where-Object Name -eq 'RasProcess.exe' | Select-Object -First 1
+          if ($rp) {
+            "== RasProcess sem argumentos"; $o = & $rp.FullName 2>&1 | Out-String; $o; $o | Out-File logs\rasprocess_help.txt
+            "== CreateTerrain help"; (& $rp.FullName CreateTerrain 2>&1 | Out-String) | Tee-Object logs\rasprocess_createterrain.txt
+          }
+          Get-ChildItem 'C:\Program Files*\HEC' -Recurse -Include *.dll -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name | Sort-Object | Out-File logs\dlls.txt
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-List
+          [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda-logs
+          path: logs
