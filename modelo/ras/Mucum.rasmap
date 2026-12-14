@@ -11,6 +11,11 @@
       <Surface On="True" />
     </Layer>
   </Terrains>
+  <MapLayers Expanded="True">
+    <Layer Name="LandCover" Type="LandCoverLayer" Checked="True" Filename=".\LandCover.hdf" SelectedParameterForSurfaceFillLabel="ManningsN">
+      <Layer Name="Classification Polygons" Type="LandCoverClassificationLayer" Filename=".\LandCover.hdf" />
+    </Layer>
+  </MapLayers>
   <Units>SI Units</Units>
   <RenderMode>sloping</RenderMode>
 </RASMapper>
