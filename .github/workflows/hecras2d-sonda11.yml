@@ -1,0 +1,73 @@
+name: HEC-RAS 2D sonda 11 (ligação geometria x uso do solo)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda11.yml"]
+  workflow_dispatch:
+jobs:
+  sonda11:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2 e Visual C++ 2008/2010 (Microsoft)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs\telas | Out-Null
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
+          foreach ($f in 'vc2008.exe','vc2010.exe') { if ((Get-AuthenticodeSignature $f).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
+          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
+          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
+          Expand-Archive ex.zip ex -Force
+          $m = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'Muncie' | Select-Object -First 1
+          Copy-Item $m.FullName C:\m -Recurse
+          pip install h5py numpy | Out-Null
+      - name: A) Atributos da geometria e texto nos exemplos com uso do solo
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          @'
+          import h5py, glob
+          for f in glob.glob("ex/**/*.g0*.hdf", recursive=True):
+              with h5py.File(f, "r") as h:
+                  if "Geometry" not in h: continue
+                  a = {k: (v.decode(errors="replace") if isinstance(v, bytes) else str(v)) for k, v in h["Geometry"].attrs.items()}
+                  if any("Land" in k for k in a) or "Land Cover (Manning's n)" in h["Geometry"]:
+                      print("=====", f); [print("   @", k, "=", v[:200]) for k, v in a.items()]
+                      k = "Geometry/2D Flow Areas"
+                      if k in h:
+                          for ar in h[k]:
+                              n = k + "/" + ar + "/Cells Center Manning's n"
+                              if n in h: import numpy as np; x = h[n][()]; print("   ", ar, "n células: min", np.nanmin(x), "max", np.nanmax(x), "únicos", np.unique(np.round(x, 4))[:12])
+          '@ | Out-File -Encoding utf8 a.py
+          python a.py 2>&1 | Tee-Object logs\A_atributos.txt
+          Get-ChildItem ex -Recurse -Include *.g0? | Select-String -Pattern 'Land Cover|LandCover|\.hdf' | Select-Object -First 60 | Out-String -Width 300 | Tee-Object logs\A_texto.txt
+      - name: B) Muncie sem g04.hdf, o Ras.exe liga o uso do solo sozinho?
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          . .\ferramentas\janelas.ps1
+          Remove-Item C:\m\Muncie.g04.hdf, C:\m\Muncie.p04.hdf -ErrorAction SilentlyContinue
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $p = Start-Process $ras -ArgumentList '-c "C:\m\Muncie.prj" "C:\m\Muncie.p04"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 300 -Prefixo 'B'
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          @'
+          import h5py, numpy as np
+          with h5py.File(r"C:\m\Muncie.g04.hdf", "r") as h:
+              print({k: (v.decode(errors="replace") if isinstance(v, bytes) else str(v)) for k, v in h["Geometry"].attrs.items()})
+              for ar in h["Geometry/2D Flow Areas"]:
+                  n = "Geometry/2D Flow Areas/" + ar + "/Cells Center Manning's n"
+                  if n in h: x = h[n][()]; print(ar, np.nanmin(x), np.nanmax(x), np.unique(np.round(x, 4))[:12])
+          '@ | Out-File -Encoding utf8 b.py
+          python b.py 2>&1 | Tee-Object logs\B_muncie_regenerado.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda11-logs
+          path: logs
