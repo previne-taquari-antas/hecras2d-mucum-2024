@@ -1,0 +1,86 @@
+name: HEC-RAS 2D sonda 5 (por que o Ras.exe -c para no Muçum)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda5.yml"]
+  workflow_dispatch:
+jobs:
+  sonda5:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2 e Visual C++ 2008/2010 (Microsoft)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs\telas | Out-Null
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
+          foreach ($f in 'vc2008.exe','vc2010.exe') { if ((Get-AuthenticodeSignature $f).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
+          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
+          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
+          Expand-Archive ex.zip ex -Force
+          $m = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'Muncie' | Select-Object -First 1
+          Copy-Item $m.FullName C:\m -Recurse
+          pip install h5py numpy | Out-Null
+      - name: Baixar e abrir entradas (cifradas)
+        shell: bash
+        env:
+          CHAVE: ${{ secrets.ENTRADA_CHAVE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download entrada-v1 -R "$GITHUB_REPOSITORY" -p entrada.tar.enc
+          mkdir -p /c/entrada && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in entrada.tar.enc -pass env:CHAVE | tar x -C /c/entrada
+          rm entrada.tar.enc
+          find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
+          mkdir -p /c/r/Terrain && cp modelo/ras_teste/* /c/r/
+      - name: Criar terreno (RasProcess CreateTerrain)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tif = (Get-ChildItem C:\entrada -Recurse -Filter 'terreno_mucum_1m.tif' | Select-Object -First 1).FullName
+          $rp = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\RasProcess.exe'
+          $t0 = Get-Date
+          & $rp CreateTerrain units=Meters stitch=true prj="C:\r\Mucum.proj.prj" out="C:\r\Terrain\Terreno.hdf" "$tif" 2>&1 | Select-Object -Last 30 | Tee-Object logs\terreno.txt
+          "segundos=$([int]((Get-Date)-$t0).TotalSeconds)" | Tee-Object -Append logs\terreno.txt
+          Get-ChildItem C:\r\Terrain | Format-Table Name, Length | Out-String | Tee-Object -Append logs\terreno.txt
+          if (-not (Test-Path C:\r\Terrain\Terreno.hdf)) { throw 'terreno nao criado' }
+      - name: A) Muncie sem o .g04.hdf (RAS refaz a geometria a partir do texto?)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          . .\ferramentas\janelas.ps1
+          Get-ChildItem C:\m -File | Where-Object Name -like '*.hdf' | Format-Table Name, Length | Out-String | Tee-Object logs\A_antes.txt
+          Remove-Item C:\m\Muncie.g04.hdf, C:\m\Muncie.p04.hdf -ErrorAction SilentlyContinue
+          $mon = Start-Process powershell -ArgumentList "-NoProfile -File ferramentas\monitor.ps1 -Pasta C:\m -Saida logs\A_monitor.txt -Segundos 300 -Passo 15" -PassThru
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $t0 = Get-Date
+          $p = Start-Process $ras -ArgumentList '-c "C:\m\Muncie.prj" "C:\m\Muncie.p04"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 300 -Prefixo 'A'
+          "segundos=$([int]((Get-Date)-$t0).TotalSeconds) vivo=$(-not $p.HasExited)" | Tee-Object -Append logs\janelas.txt
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          Get-ChildItem C:\m -File | Where-Object LastWriteTime -gt $t0 | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object logs\A_depois.txt
+          exit 0
+      - name: B) Muçum teste com monitor de processos e janelas ocultas
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          . .\ferramentas\janelas.ps1
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          $mon = Start-Process powershell -ArgumentList "-NoProfile -File ferramentas\monitor.ps1 -Pasta C:\r -Saida logs\B_monitor.txt -Segundos 600 -Passo 20" -PassThru
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $t0 = Get-Date
+          $p = Start-Process $ras -ArgumentList '-c "C:\r\Mucum.prj" "C:\r\Mucum.p01"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 600 -Prefixo 'B'
+          "segundos=$([int]((Get-Date)-$t0).TotalSeconds) vivo=$(-not $p.HasExited)" | Tee-Object -Append logs\janelas.txt
+          Get-ChildItem C:\r -Recurse -File | Format-Table FullName, Length, LastWriteTime | Out-String -Width 250 | Tee-Object logs\B_depois.txt
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda5-logs
+          path: logs
