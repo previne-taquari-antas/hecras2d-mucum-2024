@@ -1,0 +1,86 @@
+name: HEC-RAS 2D sonda 10 (como montar camada de uso do solo / Manning sem janela)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda10.yml"]
+  workflow_dispatch:
+jobs:
+  sonda10:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2 e exemplos
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
+          Expand-Archive ex.zip ex -Force
+          pip install h5py numpy | Out-Null
+      - name: Ajuda do RasProcess e comandos com Land
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $d = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2'
+          $rp = "$d\RasProcess.exe"
+          foreach ($a in @('', 'help', '-help', '/?', 'CreateLandCover', 'CreateLandCover help')) {
+            "===== RasProcess $a" | Tee-Object -Append logs\rasprocess_ajuda.txt
+            $j = Start-Job { param($rp,$a) & $rp $a.Split(' ') 2>&1 | Select-Object -First 80 } -ArgumentList $rp,$a
+            if (Wait-Job $j -Timeout 40) { Receive-Job $j | Out-String | Tee-Object -Append logs\rasprocess_ajuda.txt } else { "TIMEOUT" | Tee-Object -Append logs\rasprocess_ajuda.txt; Stop-Job $j }
+          }
+          @'
+          import re, glob, os
+          d = r"C:\Program Files (x86)\HEC\HEC-RAS\7.0.2"
+          for f in [d + r"\RasProcess.exe"] + glob.glob(d + r"\RasMapperLib*.dll") + glob.glob(d + r"\Ras*.dll"):
+              b = open(f, "rb").read()
+              u = set(m.decode("utf-16le", "ignore") for m in re.findall(rb"(?:[\x20-\x7e]\x00){6,}", b))
+              a = set(m.decode() for m in re.findall(rb"[\x20-\x7e]{6,}", b))
+              hits = sorted(s for s in u | a if re.search(r"(?i)landcover|land cover|mannings|calibration region|CreateLand|ImportLand", s))
+              print("=====", os.path.basename(f), len(hits))
+              for s in hits[:400]: print("  ", s[:200])
+          '@ | Out-File -Encoding utf8 s.py
+          python s.py > logs\strings_land.txt 2>&1
+      - name: Estrutura da camada de uso do solo nos exemplos
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Get-ChildItem ex -Recurse -File | Where-Object { $_.FullName -match '(?i)land' } | Format-Table FullName, Length -AutoSize | Out-String -Width 300 | Tee-Object logs\arquivos_land.txt
+          Get-ChildItem ex -Recurse -Filter *.rasmap | ForEach-Object { "===== $($_.FullName)"; Get-Content $_.FullName } | Out-File logs\rasmaps.txt
+          @'
+          import h5py, glob
+          def anda(h, f):
+              def v(n, o):
+                  if isinstance(o, h5py.Dataset):
+                      s = f"  DS {n} {o.shape} {o.dtype}"
+                      if o.size <= 40 or o.dtype.names: s += " = " + repr(o[()][:40] if o.ndim else o[()])[:1500]
+                      print(s)
+                  else: print("  GR", n)
+                  for k, a in o.attrs.items(): print("     @", k, repr(a)[:300])
+              for k, a in h.attrs.items(): print("  @/", k, repr(a)[:300])
+              h.visititems(v)
+          fs = [f for f in glob.glob("ex/**/*.hdf", recursive=True) if "land" in f.lower()]
+          for f in fs[:6]:
+              print("=====", f)
+              with h5py.File(f, "r") as h: anda(h, f)
+          # nas geometrias: o que há de Manning / land cover
+          for f in [f for f in glob.glob("ex/**/*.g0*.hdf", recursive=True)][:40]:
+              with h5py.File(f, "r") as h:
+                  ks = []
+                  h.visit(lambda n: ks.append(n) if any(w in n.lower() for w in ("mann", "land", "calib", "region")) else None)
+                  if ks:
+                      print("=====", f)
+                      for k in ks:
+                          o = h[k]; print("  ", k, getattr(o, "shape", ""), getattr(o, "dtype", ""))
+                          if isinstance(o, h5py.Dataset) and o.size <= 60: print("      =", repr(o[()])[:800])
+                          for a, val in o.attrs.items(): print("      @", a, repr(val)[:300])
+          '@ | Out-File -Encoding utf8 h.py
+          python h.py > logs\hdf_land.txt 2>&1
+          Get-ChildItem ex -Recurse -Filter *.g0? | Select-String -Pattern 'LCMann' -Context 0,3 | Out-String -Width 300 | Out-File logs\lcmann_texto.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda10-logs
+          path: logs
