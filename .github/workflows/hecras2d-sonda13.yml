@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        caso: [lc_teste_b, lc_teste_c]
+        caso: [lc_teste_b]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -159,55 +159,3 @@ jobs:
           name: ${{ matrix.caso }}-resultado-cifrado
           path: saida
           if-no-files-found: warn
-  baldeagle:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - name: Instalar HEC-RAS 7.0.2, VC++ e exemplos
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force logs | Out-Null
-          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
-          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
-          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
-          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
-          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
-          foreach ($f in 'vc2008.exe','vc2010.exe') { if ((Get-AuthenticodeSignature $f).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
-          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
-          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
-          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
-          Expand-Archive ex.zip ex -Force
-          $b = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'BaldEagleCrkMulti2D' | Select-Object -First 1
-          Copy-Item $b.FullName C:\b -Recurse
-          pip install h5py numpy | Out-Null
-      - name: Bald Eagle g06, texto mais novo que o hdf, Ras.exe -c refaz e lê o uso do solo?
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          . .\ferramentas\janelas.ps1
-          $pl = Get-ChildItem C:\b -Filter 'BaldEagleDamBrk.p*' | Where-Object { $_.Extension -match '^\.p\d\d$' -and (Select-String -Path $_.FullName -Pattern '^Geom File=g06' -Quiet) } | Select-Object -First 1
-          "plano: $($pl.Name)" | Tee-Object logs\bald.txt
-          @'
-          import h5py, numpy as np, sys
-          with h5py.File(sys.argv[1], "r") as h:
-              g = h["Geometry"]; print({k: g.attrs[k] for k in g.attrs if "Land" in k})
-              for ar in h.get("Geometry/2D Flow Areas", {}):
-                  n = "Geometry/2D Flow Areas/" + ar + "/Cells Center Manning's n"
-                  if n in h: x = h[n][()]; u, c = np.unique(np.round(x, 4), return_counts=True); print(ar, dict(zip(u.tolist()[:15], c.tolist()[:15])))
-          '@ | Out-File -Encoding utf8 ver.py
-          "--- antes" | Tee-Object -Append logs\bald.txt
-          python ver.py C:\b\BaldEagleDamBrk.g06.hdf 2>&1 | Tee-Object -Append logs\bald.txt
-          (Get-Item C:\b\BaldEagleDamBrk.g06).LastWriteTime = Get-Date
-          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
-          $p = Start-Process $ras -ArgumentList "-c `"C:\b\BaldEagleDamBrk.prj`" `"$($pl.FullName)`"" -PassThru
-          Vigiar-Janelas -Proc $p -Segundos 900 -Prefixo 'be'
-          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Get-Process RasUnsteady* -ErrorAction SilentlyContinue | Stop-Process -Force }
-          "--- depois" | Tee-Object -Append logs\bald.txt
-          Get-ChildItem C:\b -Filter 'BaldEagleDamBrk.g06*' | Format-Table Name, Length, LastWriteTime | Out-String | Tee-Object -Append logs\bald.txt
-          python ver.py C:\b\BaldEagleDamBrk.g06.hdf 2>&1 | Tee-Object -Append logs\bald.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: bald-logs
-          path: logs

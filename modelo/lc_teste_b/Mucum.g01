@@ -13376,7 +13376,7 @@ BC Line Text Position= 417650.64401413134 , 6763592.10248768
 LCMann Time=Dec/14/2026 12:00:00
 LCMann Region Time=Dec/30/1899 00:00:00
 LCMann Table=3
-NoData,0.5
+NoData,0.15
 Planicie,0.15
 Calha,0.035
 Chan Stop Cuts=-1
