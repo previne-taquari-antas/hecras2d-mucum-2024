@@ -1,0 +1,21 @@
+<RASMapper>
+  <Version>2.0.0</Version>
+  <RASProjectionFilename Filename=".\Mucum.proj.prj" />
+  <Geometries Checked="True" Expanded="True">
+    <Layer Name="Mucum 2D mai2024" Type="RASGeometry" Checked="True" Filename=".\Mucum.g01.hdf" />
+  </Geometries>
+  <Results Checked="True" />
+  <Terrains Checked="True" Expanded="True">
+    <Layer Name="Terreno" Type="TerrainLayer" Checked="True" Filename=".\Terrain\Terreno.hdf">
+      <ResampleMethod>near</ResampleMethod>
+      <Surface On="True" />
+    </Layer>
+  </Terrains>
+  <MapLayers Expanded="True">
+    <Layer Name="LandCover" Type="LandCoverLayer" Checked="True" Filename=".\LandCover.hdf" SelectedParameterForSurfaceFillLabel="ManningsN">
+      <Layer Name="Classification Polygons" Type="LandCoverClassificationLayer" Filename=".\LandCover.hdf" />
+    </Layer>
+  </MapLayers>
+  <Units>SI Units</Units>
+  <RenderMode>sloping</RenderMode>
+</RASMapper>

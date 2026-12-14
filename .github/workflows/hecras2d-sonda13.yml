@@ -1,0 +1,213 @@
+name: HEC-RAS 2D sonda 13 (o uso do solo é lido sem janela?)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda13.yml"]
+  workflow_dispatch:
+jobs:
+  teste:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        caso: [lc_teste_b, lc_teste_c]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2 e Visual C++ 2008/2010 (Microsoft)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs\telas | Out-Null
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
+          foreach ($f in 'vc2008.exe','vc2010.exe') { if ((Get-AuthenticodeSignature $f).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
+          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
+          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
+          pip install h5py numpy | Out-Null
+      - name: Baixar e abrir entradas (cifradas)
+        shell: bash
+        env:
+          CHAVE: ${{ secrets.ENTRADA_CHAVE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download entrada-v2 -R "$GITHUB_REPOSITORY" -p entrada.tar.enc
+          mkdir -p /c/entrada && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in entrada.tar.enc -pass env:CHAVE | tar x -C /c/entrada
+          rm entrada.tar.enc
+          find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
+          mkdir -p /c/r/Terrain && cp modelo/${{ matrix.caso }}/* /c/r/
+      - name: Criar terreno (RasProcess CreateTerrain)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tif = (Get-ChildItem C:\entrada -Recurse -Filter 'terreno_mucum_1m.tif' | Select-Object -First 1).FullName
+          $rp = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\RasProcess.exe'
+          $t0 = Get-Date
+          & $rp CreateTerrain units=Meters stitch=true prj="C:\r\Mucum.proj.prj" out="C:\r\Terrain\Terreno.hdf" "$tif" 2>&1 | Select-Object -Last 30 | Tee-Object logs\terreno.txt
+          "segundos=$([int]((Get-Date)-$t0).TotalSeconds)" | Tee-Object -Append logs\terreno.txt
+          Get-ChildItem C:\r\Terrain | Format-Table Name, Length | Out-String | Tee-Object -Append logs\terreno.txt
+          if (-not (Test-Path C:\r\Terrain\Terreno.hdf)) { throw 'terreno nao criado' }
+      - name: Ligar geometria ao uso do solo (atributos no g01.hdf)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          @'
+          import h5py, os, time, numpy as np
+          from h5py import h5t, h5s, h5a
+          def attr_ascii(g, nome, texto):
+              # igual ao HEC-RAS: string de tamanho fixo, NULLTERM, ASCII, tamanho = len(texto)
+              b = texto.encode("ascii")
+              t = h5t.C_S1.copy(); t.set_size(len(b)); t.set_strpad(h5t.STR_NULLTERM); t.set_cset(h5t.CSET_ASCII)
+              if nome in g.attrs: del g.attrs[nome]
+              a = h5a.create(g.id, nome.encode(), t, h5s.create(h5s.SCALAR))
+              a.write(np.array(b, dtype=f"S{len(b)}"), mtype=t)
+          if os.path.exists(r"C:\r\LandCover.hdf"):
+              d = time.strftime("%d%b%Y %H:%M:%S", time.localtime(os.path.getmtime(r"C:\r\LandCover.hdf"))).upper()
+              with h5py.File(r"C:\r\Mucum.g01.hdf", "a") as h:
+                  g = h.require_group("Geometry")
+                  for k, v in {"Land Cover Filename": ".\\LandCover.hdf", "Land Cover Layername": "LandCover",
+                               "Land Cover File Date": d, "Land Cover Date Last Modified": d}.items():
+                      attr_ascii(g, k, v)
+              with h5py.File(r"C:\r\Mucum.g01.hdf", "r") as h:
+                  g = h["Geometry"]
+                  for k in g.attrs:
+                      t = g.attrs.get_id(k).get_type(); print(k, repr(g.attrs[k]), t.get_size(), t.is_variable_str(), t.get_strpad())
+          '@ | Out-File -Encoding utf8 semear.py
+          python semear.py 2>&1 | Tee-Object logs\semear.txt
+      - name: Calcular (Ras.exe -c)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          . .\ferramentas\janelas.ps1
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $t0 = Get-Date
+          $p = Start-Process $ras -ArgumentList '-c "C:\r\Mucum.prj" "C:\r\Mucum.p01"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 1500 -Prefixo 'calc'
+          "minutos=$([int]((Get-Date)-$t0).TotalMinutes)" | Tee-Object -Append logs\janelas.txt
+          Get-ChildItem C:\r -File | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object logs\depois.txt
+          Get-ChildItem C:\r -File | Where-Object { $_.Extension -in '.txt','.log','.bco01','.computeMsgs' -or $_.Name -like '*computeMsgs*' -or $_.Name -like '*.bco*' } | Copy-Item -Destination logs\
+          exit 0
+      - name: Conferir uso do solo na geometria
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          @'
+          import h5py, glob
+          for f in glob.glob(r"C:\r\Mucum.g01.hdf"):
+              with h5py.File(f, "r") as h:
+                  print("atributos Geometry:", {k: (v.decode() if isinstance(v, bytes) else v) for k, v in h["Geometry"].attrs.items() if "and" in k or "Terrain" in k})
+                  k = "Geometry/Land Cover (Manning's n)"
+                  if k in h:
+                      for n in h[k]: print(n, h[k][n][()] if h[k][n].size < 50 else h[k][n].shape)
+                  else: print("SEM", k)
+                  ks = []; h.visit(lambda n: ks.append(n) if "ann" in n else None); print(ks[:40])
+                  import numpy as np
+                  x = h["Geometry/2D Flow Areas/Mucum2D/Cells Center Manning's n"][()]
+                  u, c = np.unique(np.round(x, 4), return_counts=True); print("Manning nas células:", dict(zip(u.tolist(), c.tolist())))
+          '@ | Out-File -Encoding utf8 lc.py
+          python lc.py 2>&1 | Tee-Object logs\uso_solo.txt
+      - name: Extrair resultados (cifrados) e mensagens
+        if: always()
+        shell: pwsh
+        env:
+          CHAVE: ${{ secrets.ENTRADA_CHAVE }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force saida | Out-Null
+          @'
+          import h5py, numpy as np, os
+          f = r"C:\r\Mucum.p01.hdf"
+          if not os.path.exists(f): raise SystemExit("sem p01.hdf")
+          with h5py.File(f, "r") as h:
+              for k in ["Results/Summary/Compute Messages (text)"]:
+                  if k in h: print(h[k][()][0].decode(errors="replace"))
+              ga = "Geometry/2D Flow Areas/Mucum2D"
+              base = "Results/Unsteady/Output/Output Blocks/Base Output/Unsteady Time Series"
+              if base + "/2D Flow Areas/Mucum2D/Water Surface" not in h: raise SystemExit("sem resultados de WSE")
+              w = h[base + "/2D Flow Areas/Mucum2D/Water Surface"]
+              t = h[base + "/Time Date Stamp"][()]
+              cc = h[ga + "/Cells Center Coordinate"][()]
+              zmin = h[ga + "/Cells Minimum Elevation"][()]
+              nreal = int(np.isfinite(zmin).sum()) if np.isnan(zmin).any() else len(zmin)
+              W = w[()]
+              print("WSE", W.shape, "tempos", len(t), t[0], t[-1], "células", len(cc))
+              print("WSE máx da área (m):", float(np.nanmax(W)))
+              extra = {}
+              for nome in ["Cell Velocity - Velocity X", "Cell Velocity - Velocity Y", "Depth"]:
+                  k = base + "/2D Flow Areas/Mucum2D/" + nome
+                  if k in h: extra[nome.replace(" ", "_").replace("-", "")] = h[k][::4].astype("float32")
+              fp = ga + "/FacePoints Coordinate"
+              np.savez_compressed(r"C:\r\resultado.npz", wse=W.astype("float32"), tempo=t, cc=cc, zmin=zmin,
+                  cells_fp=h[ga + "/Cells FacePoint Indexes"][()], fp=h[fp][()], **extra)
+          '@ | Out-File -Encoding utf8 extrai.py
+          python extrai.py 2>&1 | Tee-Object logs\resultado.txt
+          if (Test-Path C:\r\resultado.npz) {
+            & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in C:\r\resultado.npz -out saida\resultado.npz.enc -pass env:CHAVE 2>&1
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.caso }}-logs
+          path: logs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.caso }}-resultado-cifrado
+          path: saida
+          if-no-files-found: warn
+  baldeagle:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2, VC++ e exemplos
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs | Out-Null
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
+          foreach ($f in 'vc2008.exe','vc2010.exe') { if ((Get-AuthenticodeSignature $f).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
+          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
+          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
+          Expand-Archive ex.zip ex -Force
+          $b = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'BaldEagleCrkMulti2D' | Select-Object -First 1
+          Copy-Item $b.FullName C:\b -Recurse
+          pip install h5py numpy | Out-Null
+      - name: Bald Eagle g06, texto mais novo que o hdf, Ras.exe -c refaz e lê o uso do solo?
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          . .\ferramentas\janelas.ps1
+          $pl = Get-ChildItem C:\b -Filter 'BaldEagleDamBrk.p*' | Where-Object { $_.Extension -match '^\.p\d\d$' -and (Select-String -Path $_.FullName -Pattern '^Geom File=g06' -Quiet) } | Select-Object -First 1
+          "plano: $($pl.Name)" | Tee-Object logs\bald.txt
+          @'
+          import h5py, numpy as np, sys
+          with h5py.File(sys.argv[1], "r") as h:
+              g = h["Geometry"]; print({k: g.attrs[k] for k in g.attrs if "Land" in k})
+              for ar in h.get("Geometry/2D Flow Areas", {}):
+                  n = "Geometry/2D Flow Areas/" + ar + "/Cells Center Manning's n"
+                  if n in h: x = h[n][()]; u, c = np.unique(np.round(x, 4), return_counts=True); print(ar, dict(zip(u.tolist()[:15], c.tolist()[:15])))
+          '@ | Out-File -Encoding utf8 ver.py
+          "--- antes" | Tee-Object -Append logs\bald.txt
+          python ver.py C:\b\BaldEagleDamBrk.g06.hdf 2>&1 | Tee-Object -Append logs\bald.txt
+          (Get-Item C:\b\BaldEagleDamBrk.g06).LastWriteTime = Get-Date
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $p = Start-Process $ras -ArgumentList "-c `"C:\b\BaldEagleDamBrk.prj`" `"$($pl.FullName)`"" -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 900 -Prefixo 'be'
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Get-Process RasUnsteady* -ErrorAction SilentlyContinue | Stop-Process -Force }
+          "--- depois" | Tee-Object -Append logs\bald.txt
+          Get-ChildItem C:\b -Filter 'BaldEagleDamBrk.g06*' | Format-Table Name, Length, LastWriteTime | Out-String | Tee-Object -Append logs\bald.txt
+          python ver.py C:\b\BaldEagleDamBrk.g06.hdf 2>&1 | Tee-Object -Append logs\bald.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bald-logs
+          path: logs
