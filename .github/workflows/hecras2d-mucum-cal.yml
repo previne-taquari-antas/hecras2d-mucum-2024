@@ -49,6 +49,22 @@ jobs:
           "segundos=$([int]((Get-Date)-$t0).TotalSeconds)" | Tee-Object -Append logs\terreno.txt
           Get-ChildItem C:\r\Terrain | Format-Table Name, Length | Out-String | Tee-Object -Append logs\terreno.txt
           if (-not (Test-Path C:\r\Terrain\Terreno.hdf)) { throw 'terreno nao criado' }
+      - name: Ligar geometria ao uso do solo (atributos no g01.hdf)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          @'
+          import h5py, os, time
+          if os.path.exists(r"C:\r\LandCover.hdf"):
+              d = time.strftime("%d%b%Y %H:%M:%S", time.localtime(os.path.getmtime(r"C:\r\LandCover.hdf"))).upper()
+              with h5py.File(r"C:\r\Mucum.g01.hdf", "a") as h:
+                  g = h.require_group("Geometry")
+                  for k, v in {"Land Cover Filename": ".\\LandCover.hdf", "Land Cover Layername": "LandCover",
+                               "Land Cover File Date": d, "Land Cover Date Last Modified": d}.items():
+                      g.attrs[k] = v.encode()
+                  print("g01.hdf semeado:", dict((k, g.attrs[k]) for k in g.attrs))
+          '@ | Out-File -Encoding utf8 semear.py
+          python semear.py 2>&1 | Tee-Object logs\semear.txt
       - name: Calcular (Ras.exe -c)
         shell: pwsh
         run: |
@@ -77,6 +93,9 @@ jobs:
                       for n in h[k]: print(n, h[k][n][()] if h[k][n].size < 50 else h[k][n].shape)
                   else: print("SEM", k)
                   ks = []; h.visit(lambda n: ks.append(n) if "ann" in n else None); print(ks[:40])
+                  import numpy as np
+                  x = h["Geometry/2D Flow Areas/Mucum2D/Cells Center Manning's n"][()]
+                  u, c = np.unique(np.round(x, 4), return_counts=True); print("Manning nas células:", dict(zip(u.tolist(), c.tolist())))
           '@ | Out-File -Encoding utf8 lc.py
           python lc.py 2>&1 | Tee-Object logs\uso_solo.txt
       - name: Extrair resultados (cifrados) e mensagens
