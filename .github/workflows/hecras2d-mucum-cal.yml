@@ -54,15 +54,26 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           @'
-          import h5py, os, time
+          import h5py, os, time, numpy as np
+          from h5py import h5t, h5s, h5a
+          def attr_ascii(g, nome, texto):
+              # igual ao HEC-RAS: string de tamanho fixo, NULLTERM, ASCII, tamanho = len(texto)
+              b = texto.encode("ascii")
+              t = h5t.C_S1.copy(); t.set_size(len(b)); t.set_strpad(h5t.STR_NULLTERM); t.set_cset(h5t.CSET_ASCII)
+              if nome in g.attrs: del g.attrs[nome]
+              a = h5a.create(g.id, nome.encode(), t, h5s.create(h5s.SCALAR))
+              a.write(np.array(b, dtype=f"S{len(b)}"), mtype=t)
           if os.path.exists(r"C:\r\LandCover.hdf"):
               d = time.strftime("%d%b%Y %H:%M:%S", time.localtime(os.path.getmtime(r"C:\r\LandCover.hdf"))).upper()
               with h5py.File(r"C:\r\Mucum.g01.hdf", "a") as h:
                   g = h.require_group("Geometry")
                   for k, v in {"Land Cover Filename": ".\\LandCover.hdf", "Land Cover Layername": "LandCover",
                                "Land Cover File Date": d, "Land Cover Date Last Modified": d}.items():
-                      g.attrs[k] = v.encode()
-                  print("g01.hdf semeado:", dict((k, g.attrs[k]) for k in g.attrs))
+                      attr_ascii(g, k, v)
+              with h5py.File(r"C:\r\Mucum.g01.hdf", "r") as h:
+                  g = h["Geometry"]
+                  for k in g.attrs:
+                      t = g.attrs.get_id(k).get_type(); print(k, repr(g.attrs[k]), t.get_size(), t.is_variable_str(), t.get_strpad())
           '@ | Out-File -Encoding utf8 semear.py
           python semear.py 2>&1 | Tee-Object logs\semear.txt
       - name: Calcular (Ras.exe -c)
