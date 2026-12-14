@@ -1,0 +1,111 @@
+name: HEC-RAS 2D sonda 12 (tipo dos atributos e semeadura do uso do solo)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-sonda12.yml"]
+  workflow_dispatch:
+jobs:
+  sonda12:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2 e Visual C++ 2008/2010 (Microsoft)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs\telas | Out-Null
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
+          foreach ($f in 'vc2008.exe','vc2010.exe') { if ((Get-AuthenticodeSignature $f).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
+          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
+          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/Example_Projects_7_0_2.zip' -OutFile ex.zip
+          Expand-Archive ex.zip ex -Force
+          $m = Get-ChildItem ex -Recurse -Directory | Where-Object Name -eq 'Muncie' | Select-Object -First 1
+          Copy-Item $m.FullName C:\m -Recurse
+          pip install h5py numpy | Out-Null
+      - name: A) Tipo exato dos atributos da geometria
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Copy-Item C:\m\Muncie.g04.hdf C:\muncie_g04_original.hdf
+          $be = (Get-ChildItem ex -Recurse -Filter BaldEagleDamBrk.g06.hdf | Select-Object -First 1).FullName
+          Copy-Item $be C:\be_g06.hdf
+          @'
+          import h5py
+          from h5py import h5t
+          for f in [r"C:\be_g06.hdf", r"C:\muncie_g04_original.hdf"]:
+              print("=====", f)
+              with h5py.File(f, "r") as h:
+                  g = h["Geometry"]
+                  for k in g.attrs:
+                      a = g.attrs.get_id(k); t = a.get_type(); sp = a.get_space()
+                      inf = dict(classe=t.get_class(), tamanho=t.get_size(), shape=sp.shape)
+                      if t.get_class() == h5t.STRING:
+                          inf.update(variavel=t.is_variable_str(), pad=t.get_strpad(), cset=t.get_cset())
+                      print(f"  {k!r}: {inf} = {g.attrs[k]!r}"[:300])
+          print("pads: NULLTERM", h5t.STR_NULLTERM, "NULLPAD", h5t.STR_NULLPAD, "SPACEPAD", h5t.STR_SPACEPAD, "| cset ASCII", h5t.CSET_ASCII, "UTF8", h5t.CSET_UTF8)
+          '@ | Out-File -Encoding utf8 a.py
+          python a.py 2>&1 | Tee-Object logs\A_tipos.txt
+          Get-Content C:\m\Muncie.rasmap | Select-String -Pattern 'LandCover|Land Cover' | Out-String -Width 300 | Tee-Object logs\A_rasmap_muncie.txt
+      - name: B) Muncie, g04.hdf semeado só com os atributos de uso do solo (mesmo tipo do original)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          . .\ferramentas\janelas.ps1
+          Remove-Item C:\m\Muncie.g04.hdf, C:\m\Muncie.p04.hdf -ErrorAction SilentlyContinue
+          @'
+          import h5py, sys
+          from h5py import h5a, h5s
+          src, dst = r"C:\muncie_g04_original.hdf", r"C:\m\Muncie.g04.hdf"
+          with h5py.File(src, "r") as a, h5py.File(dst, "a") as b:
+              ga = a["Geometry"]; gb = b.require_group("Geometry")
+              for k in ga.attrs:
+                  if "Land Cover" in k:
+                      at = ga.attrs.get_id(k); t = at.get_type(); sp = at.get_space()
+                      buf = __import__("numpy").empty(sp.shape, dtype=at.dtype); at.read(buf)
+                      if k.encode() in [x.encode() for x in gb.attrs]: del gb.attrs[k]
+                      nb = h5a.create(gb.id, k.encode(), t, sp); nb.write(buf)
+              print("semeado:", {k: gb.attrs[k] for k in gb.attrs})
+          '@ | Out-File -Encoding utf8 b.py
+          python b.py 2>&1 | Tee-Object logs\B_semeado.txt
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $p = Start-Process $ras -ArgumentList '-c "C:\m\Muncie.prj" "C:\m\Muncie.p04"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 300 -Prefixo 'B'
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          @'
+          import h5py, numpy as np, sys
+          f = sys.argv[1]
+          with h5py.File(f, "r") as h:
+              print({k: h["Geometry"].attrs[k] for k in h["Geometry"].attrs})
+              for ar in h.get("Geometry/2D Flow Areas", {}):
+                  n = "Geometry/2D Flow Areas/" + ar + "/Cells Center Manning's n"
+                  if n in h: x = h[n][()]; print(ar, "n:", np.unique(np.round(x, 4))[:20])
+          '@ | Out-File -Encoding utf8 ver.py
+          python ver.py C:\m\Muncie.g04.hdf 2>&1 | Tee-Object logs\B_resultado.txt
+          Copy-Item C:\m\Muncie.g04.hdf C:\g04_B.hdf -ErrorAction SilentlyContinue
+      - name: C) Muncie, gera do zero, acrescenta atributos e roda de novo
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          . .\ferramentas\janelas.ps1
+          Remove-Item C:\m\Muncie.g04.hdf, C:\m\Muncie.p04.hdf -ErrorAction SilentlyContinue
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $p = Start-Process $ras -ArgumentList '-c "C:\m\Muncie.prj" "C:\m\Muncie.p04"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 300 -Prefixo 'C1'
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          python ver.py C:\m\Muncie.g04.hdf 2>&1 | Tee-Object logs\C1_resultado.txt
+          python b.py 2>&1 | Tee-Object logs\C_semeado.txt
+          (Get-Item C:\m\Muncie.g04).LastWriteTime = Get-Date
+          $p = Start-Process $ras -ArgumentList '-c "C:\m\Muncie.prj" "C:\m\Muncie.p04"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 300 -Prefixo 'C2'
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          python ver.py C:\m\Muncie.g04.hdf 2>&1 | Tee-Object logs\C2_resultado.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonda12-logs
+          path: logs
