@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        caso: [cal_n07, cal_n09, cal_n11]
+        caso: [cal_c04_p10, cal_c04_p13, cal_c04_p16, cal_c05_p13]
     timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
