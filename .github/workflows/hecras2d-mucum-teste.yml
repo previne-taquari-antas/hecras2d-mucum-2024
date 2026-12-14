@@ -1,4 +1,4 @@
-name: HEC-RAS 2D Muçum TESTE RAPIDO (50 m, 1 dia)
+name: HEC-RAS 2D Muçum RAPIDO (malha 50 m, cheia inteira)
 on:
   push:
     branches: [main]
@@ -7,7 +7,7 @@ on:
 jobs:
   teste:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
       - name: Instalar HEC-RAS 7.0.2 e Visual C++ 2008/2010 (Microsoft)
@@ -53,7 +53,7 @@ jobs:
           $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
           $t0 = Get-Date
           $p = Start-Process $ras -ArgumentList '-c "C:\r\Mucum.prj" "C:\r\Mucum.p01"' -PassThru
-          Vigiar-Janelas -Proc $p -Segundos 2400 -Prefixo 'calc'
+          Vigiar-Janelas -Proc $p -Segundos 6600 -Prefixo 'calc'
           "minutos=$([int]((Get-Date)-$t0).TotalMinutes)" | Tee-Object -Append logs\janelas.txt
           Get-ChildItem C:\r -File | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object logs\depois.txt
           Get-ChildItem C:\r -File | Where-Object { $_.Extension -in '.txt','.log','.bco01','.computeMsgs' -or $_.Name -like '*computeMsgs*' -or $_.Name -like '*.bco*' } | Copy-Item -Destination logs\
