@@ -58,6 +58,14 @@ jobs:
           (Get-AuthenticodeSignature vc64.exe).SignerCertificate.Subject | Tee-Object logs\vc_assinatura.txt
           Start-Process .\vc64.exe -ArgumentList '/install /quiet /norestart' -Wait
           Start-Process .\vc86.exe -ArgumentList '/install /quiet /norestart' -Wait
+          # VC++ 2008 SP1 (MSVCR90) e 2010 SP1 (MSVCR100), x64, do site da Microsoft
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
+          foreach ($f in 'vc2008.exe','vc2010.exe') { $sg = Get-AuthenticodeSignature $f; "$f $($sg.Status) $($sg.SignerCertificate.Subject)" | Tee-Object -Append logs\vc_assinatura.txt
+            if ($sg.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
+          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
+          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
+          Get-ChildItem C:\Windows\WinSxS -Filter '*vc90.crt*' -Directory | Select-Object -First 5 Name | Out-String | Tee-Object -Append logs\vc_assinatura.txt
           python dll.py 2>&1 | Tee-Object logs\dlls_depois.txt
           exit 0
       - name: Ras.exe -c (aceita termos, prepara geometria)
