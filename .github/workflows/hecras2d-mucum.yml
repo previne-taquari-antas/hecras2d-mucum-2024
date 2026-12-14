@@ -1,0 +1,109 @@
+name: HEC-RAS 2D Muçum mai/2024
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hecras2d-mucum.yml", "modelo/ras/**"]
+  workflow_dispatch:
+jobs:
+  mucum:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar HEC-RAS 7.0.2 e Visual C++ 2008/2010 (Microsoft)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force logs\telas | Out-Null
+          Invoke-WebRequest 'https://www.hec.usace.army.mil/software/hec-ras/downloads/HEC-RAS_702_Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash.ToLower() -ne '49e2634c7b6552ce78dcb79d741f7abdaa93020d67c2d8790a677867a0841e6c') { throw 'hash' }
+          $p = Start-Process .\setup.exe -ArgumentList '/s /v"/qn /norestart"' -PassThru; if (-not $p.WaitForExit(1200000)) { throw 'timeout' }
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile vc2008.exe
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile vc2010.exe
+          foreach ($f in 'vc2008.exe','vc2010.exe') { if ((Get-AuthenticodeSignature $f).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura $f" } }
+          Start-Process .\vc2008.exe -ArgumentList '/q' -Wait
+          Start-Process .\vc2010.exe -ArgumentList '/q /norestart' -Wait
+          pip install h5py numpy | Out-Null
+      - name: Baixar e abrir entradas (cifradas)
+        shell: bash
+        env:
+          CHAVE: ${{ secrets.ENTRADA_CHAVE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download entrada-v1 -R "$GITHUB_REPOSITORY" -p entrada.tar.enc
+          mkdir -p /c/entrada && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in entrada.tar.enc -pass env:CHAVE | tar x -C /c/entrada
+          rm entrada.tar.enc
+          find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
+          mkdir -p /c/r/Terrain && cp modelo/ras/* /c/r/
+      - name: Criar terreno (RasProcess CreateTerrain)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tif = (Get-ChildItem C:\entrada -Recurse -Filter 'terreno_mucum_1m.tif' | Select-Object -First 1).FullName
+          $rp = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\RasProcess.exe'
+          $t0 = Get-Date
+          & $rp CreateTerrain units=Meters stitch=true prj="C:\r\Mucum.proj.prj" out="C:\r\Terrain\Terreno.hdf" "$tif" 2>&1 | Select-Object -Last 30 | Tee-Object logs\terreno.txt
+          "segundos=$([int]((Get-Date)-$t0).TotalSeconds)" | Tee-Object -Append logs\terreno.txt
+          Get-ChildItem C:\r\Terrain | Format-Table Name, Length | Out-String | Tee-Object -Append logs\terreno.txt
+          if (-not (Test-Path C:\r\Terrain\Terreno.hdf)) { throw 'terreno nao criado' }
+      - name: Calcular (Ras.exe -c)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          . .\ferramentas\janelas.ps1
+          $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
+          $t0 = Get-Date
+          $p = Start-Process $ras -ArgumentList '-c "C:\r\Mucum.prj" "C:\r\Mucum.p01"' -PassThru
+          Vigiar-Janelas -Proc $p -Segundos 17400 -Prefixo 'calc'
+          "minutos=$([int]((Get-Date)-$t0).TotalMinutes)" | Tee-Object -Append logs\janelas.txt
+          Get-ChildItem C:\r -File | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object logs\depois.txt
+          exit 0
+      - name: Extrair resultados (cifrados) e mensagens
+        if: always()
+        shell: pwsh
+        env:
+          CHAVE: ${{ secrets.ENTRADA_CHAVE }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force saida | Out-Null
+          @'
+          import h5py, numpy as np, os
+          f = r"C:\r\Mucum.p01.hdf"
+          if not os.path.exists(f): raise SystemExit("sem p01.hdf")
+          with h5py.File(f, "r") as h:
+              for k in ["Results/Summary/Compute Messages (text)"]:
+                  if k in h: print(h[k][()][0].decode(errors="replace"))
+              ga = "Geometry/2D Flow Areas/Mucum2D"
+              base = "Results/Unsteady/Output/Output Blocks/Base Output/Unsteady Time Series"
+              if base + "/2D Flow Areas/Mucum2D/Water Surface" not in h: raise SystemExit("sem resultados de WSE")
+              w = h[base + "/2D Flow Areas/Mucum2D/Water Surface"]
+              t = h[base + "/Time Date Stamp"][()]
+              cc = h[ga + "/Cells Center Coordinate"][()]
+              zmin = h[ga + "/Cells Minimum Elevation"][()]
+              nreal = int(np.isfinite(zmin).sum()) if np.isnan(zmin).any() else len(zmin)
+              W = w[()]
+              print("WSE", W.shape, "tempos", len(t), t[0], t[-1], "células", len(cc))
+              print("WSE máx da área (m):", float(np.nanmax(W)))
+              extra = {}
+              for nome in ["Cell Velocity - Velocity X", "Cell Velocity - Velocity Y", "Depth"]:
+                  k = base + "/2D Flow Areas/Mucum2D/" + nome
+                  if k in h: extra[nome.replace(" ", "_").replace("-", "")] = h[k][::4].astype("float32")
+              fp = ga + "/FacePoints Coordinate"
+              np.savez_compressed(r"C:\r\resultado.npz", wse=W.astype("float32"), tempo=t, cc=cc, zmin=zmin,
+                  cells_fp=h[ga + "/Cells FacePoint Indexes"][()], fp=h[fp][()], **extra)
+          '@ | Out-File -Encoding utf8 extrai.py
+          python extrai.py 2>&1 | Tee-Object logs\resultado.txt
+          if (Test-Path C:\r\resultado.npz) {
+            & 'C:\Program Files\Git\usr\bin\openssl.exe' enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in C:\r\resultado.npz -out saida\resultado.npz.enc -pass env:CHAVE 2>&1
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mucum-logs
+          path: logs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mucum-resultado-cifrado
+          path: saida
+          if-no-files-found: warn
