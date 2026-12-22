@@ -44711,7 +44711,7 @@ Storage Area 2D Points= 75121
    430715.721914  6771514.203175   430691.674207  6771525.302117
    430667.626501  6771536.401058
 Storage Area 2D PointsPerimeterTime=14Dec2026 12:00:00
-Storage Area Mannings=0.12
+Storage Area Mannings=0.1406
 2D Cell Volume Filter Tolerance=0.003
 2D Cell Minimum Area Fraction=0.01
 2D Face Profile Filter Tolerance=0.003
@@ -44933,9 +44933,9 @@ BC Line Text Position= 417650.64401413116 , 6763592.102487679
 LCMann Time=Dec/14/2026 12:00:00
 LCMann Region Time=Dec/30/1899 00:00:00
 LCMann Table=3
-NoData,0.12
-Planicie,0.12
-Calha,0.08
+NoData,0.1406
+Planicie,0.1406
+Calha,0.0787
 Chan Stop Cuts=-1
 
 Use User Specified Reach Order=0
