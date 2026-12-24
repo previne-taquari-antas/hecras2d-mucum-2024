@@ -40,7 +40,7 @@ jobs:
           rm entrada.tar.enc
           find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
           mkdir -p /c/r/Terrain && cp modelo/ras/* /c/r/
-          if [ -n "${{ inputs.caso }}" ]; then cp varredura/u01/${{ inputs.caso }}.u01 /c/r/Mucum.u01; echo "caso ${{ inputs.caso }}" | tee -a logs/entrada.txt; fi
+          if [ -n "${{ inputs.caso }}" ]; then { if [ -f varredura/u01/${{ inputs.caso }}.u01.enc ]; then openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in varredura/u01/${{ inputs.caso }}.u01.enc -out /c/r/Mucum.u01 -pass env:CHAVE; else cp varredura/u01/${{ inputs.caso }}.u01 /c/r/Mucum.u01; fi; }; echo "caso ${{ inputs.caso }}" | tee -a logs/entrada.txt; fi
       - name: Ajustar Manning do caso (g01 e LandCover.hdf)
         if: ${{ inputs.caso != '' }}
         shell: pwsh

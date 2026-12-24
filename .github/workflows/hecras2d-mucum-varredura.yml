@@ -49,7 +49,7 @@ jobs:
           mkdir -p /c/entrada && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in entrada.tar.enc -pass env:CHAVE | tar x -C /c/entrada
           rm entrada.tar.enc
           find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
-          mkdir -p /c/r/Terrain && cp modelo/base50/* /c/r/ && cp varredura/u01/${{ matrix.caso }}.u01 /c/r/Mucum.u01
+          mkdir -p /c/r/Terrain && cp modelo/base50/* /c/r/ && { if [ -f varredura/u01/${{ matrix.caso }}.u01.enc ]; then openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in varredura/u01/${{ matrix.caso }}.u01.enc -out /c/r/Mucum.u01 -pass env:CHAVE; else cp varredura/u01/${{ matrix.caso }}.u01 /c/r/Mucum.u01; fi; }
       - name: Ajustar Manning do caso (g01 e LandCover.hdf)
         shell: pwsh
         run: |
