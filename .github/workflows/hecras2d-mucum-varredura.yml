@@ -1,4 +1,4 @@
-name: HEC-RAS 2D Muçum varredura (Manning × vazão, malha 50 m)
+name: HEC-RAS 2D Muçum varredura (Manning × vazão, malha 50 m, entrada-v3)
 on:
   push:
     branches: [main]
@@ -45,7 +45,7 @@ jobs:
           CHAVE: ${{ secrets.ENTRADA_CHAVE }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download entrada-v2 -R "$GITHUB_REPOSITORY" -p entrada.tar.enc
+          gh release download entrada-v3 -R "$GITHUB_REPOSITORY" -p entrada.tar.enc
           mkdir -p /c/entrada && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in entrada.tar.enc -pass env:CHAVE | tar x -C /c/entrada
           rm entrada.tar.enc
           find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
