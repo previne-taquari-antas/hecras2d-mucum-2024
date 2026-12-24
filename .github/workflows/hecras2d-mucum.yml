@@ -1,5 +1,5 @@
 name: HEC-RAS 2D Muçum mai/2024
-run-name: Muçum 25 m ${{ inputs.caso || 'modelo/ras' }}
+run-name: Muçum 25 m ${{ inputs.caso || 'modelo/ras' }} eq${{ inputs.equacao || '0' }}
 on:
   push:
     branches: [main]
@@ -8,6 +8,15 @@ on:
     inputs:
       caso:
         description: "caso da varredura (varredura/casos.json); vazio = modelo/ras como está"
+        required: false
+        default: ""
+      equacao:
+        description: "UNET D2 Equation: 0 = onda difusiva; 1 e 2 = equações completas (conferir o nome em logs/resultado.txt)"
+        type: choice
+        options: ["0", "1", "2"]
+        default: "0"
+      fim:
+        description: "fim da simulação, ex.: 03MAY2024,1200 (vazio = como está no plano)"
         required: false
         default: ""
 jobs:
@@ -41,6 +50,20 @@ jobs:
           find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
           mkdir -p /c/r/Terrain && cp modelo/ras/* /c/r/
           if [ -n "${{ inputs.caso }}" ]; then { if [ -f varredura/u01/${{ inputs.caso }}.u01.enc ]; then openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in varredura/u01/${{ inputs.caso }}.u01.enc -out /c/r/Mucum.u01 -pass env:CHAVE; else cp varredura/u01/${{ inputs.caso }}.u01 /c/r/Mucum.u01; fi; }; echo "caso ${{ inputs.caso }}" | tee -a logs/entrada.txt; fi
+      - name: Ajustar equação e período do plano
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        shell: bash
+        env:
+          EQ: ${{ inputs.equacao }}
+          FIM: ${{ inputs.fim }}
+        run: |
+          case "$EQ" in 0|1|2) ;; *) echo "equacao invalida"; exit 1;; esac
+          sed -i -E "s/^UNET D2 Equation= [0-9]+/UNET D2 Equation= $EQ/" /c/r/Mucum.p01
+          if [ -n "$FIM" ]; then
+            [[ "$FIM" =~ ^[0-9]{2}[A-Z]{3}[0-9]{4},[0-9]{4}$ ]] || { echo "fim invalido"; exit 1; }
+            sed -i -E "s/^(Simulation Date=[^,]*,[^,]*,)[0-9A-Z]+,[0-9]{4}/\1$FIM/" /c/r/Mucum.p01
+          fi
+          grep -E "^Simulation Date|^UNET D2 Equation" /c/r/Mucum.p01 | tee logs/plano.txt
       - name: Ajustar Manning do caso (g01 e LandCover.hdf)
         if: ${{ inputs.caso != '' }}
         shell: pwsh
