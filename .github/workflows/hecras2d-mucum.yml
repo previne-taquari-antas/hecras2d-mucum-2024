@@ -1,9 +1,15 @@
 name: HEC-RAS 2D Muçum mai/2024
+run-name: Muçum 25 m ${{ inputs.caso || 'modelo/ras' }}
 on:
   push:
     branches: [main]
     paths: [".github/workflows/hecras2d-mucum.yml", "modelo/ras/**"]
   workflow_dispatch:
+    inputs:
+      caso:
+        description: "caso da varredura (varredura/casos.json); vazio = modelo/ras como está"
+        required: false
+        default: ""
 jobs:
   mucum:
     runs-on: windows-latest
@@ -34,6 +40,28 @@ jobs:
           rm entrada.tar.enc
           find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
           mkdir -p /c/r/Terrain && cp modelo/ras/* /c/r/
+          if [ -n "${{ inputs.caso }}" ]; then cp varredura/u01/${{ inputs.caso }}.u01 /c/r/Mucum.u01; echo "caso ${{ inputs.caso }}" | tee -a logs/entrada.txt; fi
+      - name: Ajustar Manning do caso (g01 e LandCover.hdf)
+        if: ${{ inputs.caso != '' }}
+        shell: pwsh
+        run: |
+          @'
+          import json, re, h5py, numpy as np
+          p = json.load(open("varredura/casos.json"))["${{ inputs.caso }}"]
+          g = open(r"C:\r\Mucum.g01", encoding="latin-1", newline="").read()
+          e = "\r\n" if "\r\n" in g else "\n"; print("fim de linha", repr(e))
+          g = re.sub(r"LCMann Table=3\r?\nNoData,[^\r\n]*\r?\nPlanicie,[^\r\n]*\r?\nCalha,[^\r\n]*",
+                     f"LCMann Table=3{e}NoData,{p['np_']:.4f}{e}Planicie,{p['np_']:.4f}{e}Calha,{p['nc']:.4f}", g)
+          assert f"Calha,{p['nc']:.4f}" in g
+          open(r"C:\r\Mucum.g01", "w", encoding="latin-1", newline="").write(g)
+          with h5py.File(r"C:\r\LandCover.hdf", "a") as h:
+              v = h["Variables"][()]
+              for i, n in enumerate(v["Name"]):
+                  v["ManningsN"][i] = p["nc"] if n == b"Calha" else p["np_"]
+              del h["Variables"]; h.create_dataset("Variables", data=v); print(h["Variables"][()])
+          print(p)
+          '@ | Out-File -Encoding utf8 ajusta.py
+          python ajusta.py 2>&1 | Tee-Object logs\caso.txt
       - name: Criar terreno (RasProcess CreateTerrain)
         shell: pwsh
         run: |
@@ -146,11 +174,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mucum-logs
+          name: mucum-${{ inputs.caso || 'ras' }}-logs
           path: logs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mucum-resultado-cifrado
+          name: mucum-${{ inputs.caso || 'ras' }}-resultado-cifrado
           path: saida
           if-no-files-found: warn
