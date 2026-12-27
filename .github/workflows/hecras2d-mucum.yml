@@ -1,5 +1,5 @@
 name: HEC-RAS 2D Muçum mai/2024
-run-name: Muçum 25 m ${{ inputs.caso || 'modelo/ras' }}
+run-name: Muçum 25 m ${{ inputs.caso || 'modelo/ras' }} eq${{ inputs.equacao || '0' }}
 on:
   push:
     branches: [main]
@@ -8,6 +8,15 @@ on:
     inputs:
       caso:
         description: "caso da varredura (varredura/casos.json); vazio = modelo/ras como está"
+        required: false
+        default: ""
+      equacao:
+        description: "UNET D2 Equation: 0 = onda difusiva; 1 e 2 = equações completas (conferir o nome em logs/resultado.txt)"
+        type: choice
+        options: ["0", "1", "2"]
+        default: "0"
+      fim:
+        description: "fim da simulação, ex.: 03MAY2024,1200 (vazio = como está no plano)"
         required: false
         default: ""
 jobs:
@@ -41,6 +50,28 @@ jobs:
           find /c/entrada -maxdepth 3 -name "*.tif" | sed 's/^/  /' | tee logs/entrada.txt
           mkdir -p /c/r/Terrain && cp modelo/ras/* /c/r/
           if [ -n "${{ inputs.caso }}" ]; then { if [ -f varredura/u01/${{ inputs.caso }}.u01.enc ]; then openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in varredura/u01/${{ inputs.caso }}.u01.enc -out /c/r/Mucum.u01 -pass env:CHAVE; else cp varredura/u01/${{ inputs.caso }}.u01 /c/r/Mucum.u01; fi; }; echo "caso ${{ inputs.caso }}" | tee -a logs/entrada.txt; fi
+      - name: Ajustar equação e período do plano
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        shell: pwsh
+        env:
+          EQ: ${{ inputs.equacao }}
+          FIM: ${{ inputs.fim }}
+        run: |
+          @'
+          import os, re   # em bytes: o HEC-RAS não lê o plano se as quebras CRLF se perderem
+          f = r"C:\r\Mucum.p01"; b = open(f, "rb").read(); n = b.count(b"\r\n")
+          eq, fim = os.environ["EQ"], os.environ["FIM"]
+          assert eq in ("0", "1", "2")
+          b, k = re.subn(rb"(?m)^(UNET D2 Equation= )\d+", lambda m: m[1] + eq.encode(), b); assert k == 2, k
+          if fim:
+              assert re.fullmatch(r"\d{2}[A-Z]{3}\d{4},\d{4}", fim)
+              b, k = re.subn(rb"(?m)^(Simulation Date=[^,]*,[^,]*,)\w+,\d{4}", lambda m: m[1] + fim.encode(), b); assert k == 1, k
+          assert n > 50 and b.count(b"\r\n") == n == b.count(b"\n"), "quebras de linha"
+          open(f, "wb").write(b)
+          print("\n".join(x.decode() for x in b.split(b"\r\n") if x.startswith((b"Simulation Date", b"UNET D2 Equation"))))
+          '@ | Out-File -Encoding utf8 plano.py
+          python plano.py 2>&1 | Tee-Object logs\plano.txt
+          if ($LASTEXITCODE) { throw 'plano' }
       - name: Ajustar Manning do caso (g01 e LandCover.hdf)
         if: ${{ inputs.caso != '' }}
         shell: pwsh
@@ -108,7 +139,11 @@ jobs:
           $ras = 'C:\Program Files (x86)\HEC\HEC-RAS\7.0.2\Ras.exe'
           $t0 = Get-Date
           $p = Start-Process $ras -ArgumentList '-c "C:\r\Mucum.prj" "C:\r\Mucum.p01"' -PassThru
+          # erro de dados no início: encerra em vez de esperar o limite de tempo
+          $v = Start-ThreadJob -ArgumentList $p.Id { param($id) Start-Sleep 180
+            if ((Test-Path C:\r\Mucum.p01.data_errors.txt) -and -not (Get-ChildItem C:\r\Mucum.p01*.hdf)) { Stop-Process -Id $id -Force } }
           Vigiar-Janelas -Proc $p -Segundos 17400 -Prefixo 'calc'
+          if (Test-Path C:\r\Mucum.p01.data_errors.txt) { Get-Content C:\r\Mucum.p01.data_errors.txt | Tee-Object logs\erros_dados.txt }
           "minutos=$([int]((Get-Date)-$t0).TotalMinutes)" | Tee-Object -Append logs\janelas.txt
           Get-ChildItem C:\r -File | Format-Table Name, Length, LastWriteTime | Out-String -Width 200 | Tee-Object logs\depois.txt
           exit 0
